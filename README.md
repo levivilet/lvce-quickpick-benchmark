@@ -144,8 +144,15 @@ and Workers, then observes their incoming `message` events. Hooks discover subse
 listener registrations and transferred ports without starting paused ports. Each
 object/event is observed once, regardless of the application's number of listeners.
 An additional isolated preload runs before the application's preload, intercepting
-Electron `ipcRenderer` event delivery and asynchronous `invoke` replies. A real
-four-byte binary IPC probe must pass before a trial can report results. Missing
+Electron `ipcRenderer` event delivery and asynchronous `invoke` replies. Electron 44
+and older dispatch events through `ipcRenderer.emit`, which the preload wraps.
+Electron 45 uses a native emitter whose dispatch bypasses JavaScript `emit`
+overrides. The preload therefore also prepends one observer per channel as soon as any
+listener is registered. Each delivery is counted once, whichever path sees it first.
+On Electron 45 and newer, messages on channels that never had a listener are not
+observable. Removing the preload's registration hook fails the trial. A real
+four-byte binary IPC probe, received through the same listener-registration path,
+must pass before a trial can report results. Missing
 preload/context/port coverage, context changes, mismatched windows or unsupported
 payloads fail the trial rather than producing a zero measurement.
 
