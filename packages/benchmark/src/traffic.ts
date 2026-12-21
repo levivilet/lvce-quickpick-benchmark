@@ -62,6 +62,7 @@ export async function attachTraffic(app: App) {
           return { start: sample.start, end: sample.end, transports, messages: counts.reduce((n, c) => n + c.messages, 0), logicalBytes: counts.reduce((n, c) => n + c.logicalBytes, 0) }
         })
         if (!worlds[0].coverage.ports && !worlds[0].coverage.workers) throw new Error('No renderer port/worker coverage')
+        if (worlds.slice(1).some(world => !world.coverage.ipc)) throw new Error('Electron IPC coverage lost during traffic measurement')
         return { protocol: 'renderer-logical-payload-v1', ipcProbe: 'passed', worlds, samples }
       },
       close: () => session.detach(),

@@ -44,6 +44,39 @@ test('Electron preload counts each delivery once regardless of listeners, and in
   assert.equal(transports['electron-invoke-reply'].logicalBytes, 2)
 })
 
+test('Electron preload observes native emitter dispatch that bypasses emit overrides (Electron >= 45)', () => {
+  const ipc: any = new EventEmitter()
+  // Electron 45's native ipcRenderer calls its C++ emit directly, ignoring JavaScript emit overrides.
+  const nativeDispatch = (channel: string, ...args: any[]) => EventEmitter.prototype.emit.call(ipc, channel, { sender: ipc, ports: [] }, ...args)
+  let delivered = 0
+  ipc.on('early', () => delivered++)
+  const doc = new EventTarget()
+  const context: any = { TextEncoder, performance, document: doc, require: () => ({ ipcRenderer: ipc }) }
+  runInNewContext(trafficPreload, context)
+  const c = context.__quickpickTraffic
+  assert.equal(c.coverage.ipc, true)
+  ipc.on('late', () => delivered++)
+  ipc.on('late', () => delivered++)
+  nativeDispatch('__quickpickTrafficProbe', new Uint8Array([1, 2, 3, 4]))
+  assert.equal(c.probe.messages, 1)
+  assert.equal(c.probe.logicalBytes, 4)
+  doc.dispatchEvent(new Event('__quickpickTrafficBegin'))
+  nativeDispatch('early', 'abc')
+  nativeDispatch('late', 'é')
+  ipc.emit('late', { sender: ipc, ports: [] }, 'xy') // emit-based dispatch is still counted exactly once
+  EventEmitter.prototype.emit.call(ipc, 'late', { sender: {} }, 'ignored') // not an ipcRenderer delivery
+  ipc.removeAllListeners('late')
+  ipc.on('late', () => delivered++) // re-registration restores observation
+  nativeDispatch('late', 'z')
+  doc.dispatchEvent(new Event('__quickpickTrafficEnd'))
+  assert.equal(delivered, 1 + 2 + 2 + 2 + 1)
+  const transports = c.samples[0].transports
+  assert.equal(transports['electron-event'].messages, 4)
+  assert.equal(transports['electron-event'].logicalBytes, 3 + 2 + 2 + 1)
+  ipc.removeAllListeners()
+  assert.equal(c.coverage.ipc, false)
+})
+
 test('real ports count one event with multiple listeners, preserve paused ports and track transferred ports', async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN })
   try {

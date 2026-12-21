@@ -100,19 +100,45 @@ export const trafficPreload = `(${installTrafficRuntime.toString()})();
 (() => {
   const c = globalThis.__quickpickTraffic;
   const { ipcRenderer } = require('electron');
-  const emit = ipcRenderer.emit;
-  ipcRenderer.emit = function(channel, event, ...args) {
-    if (event?.sender !== this) return Reflect.apply(emit, this, [channel, event, ...args]);
+  // Each delivery creates one { sender, ports } event shared by every listener.
+  const delivered = new WeakSet();
+  const deliver = (channel, event, args) => {
+    if (event?.sender !== ipcRenderer || delivered.has(event)) return;
+    delivered.add(event);
     if (channel === '__quickpickTrafficProbe') c.probe = { messages: (c.probe?.messages ?? 0) + 1, logicalBytes: c.size(args) };
     else c.record('electron-event', args);
+  };
+  // Electron <= 44 dispatches through ipcRenderer.emit, including channels without listeners.
+  const emit = ipcRenderer.emit;
+  ipcRenderer.emit = function(channel, event, ...args) {
+    if (event?.sender === this) deliver(channel, event, args);
     return Reflect.apply(emit, this, [channel, event, ...args]);
   };
+  // Electron >= 45 uses a native EventEmitter whose dispatch bypasses JavaScript emit
+  // overrides, so also observe every channel ahead of the application's listeners.
+  const observers = new Map();
+  const ownObservers = new WeakSet();
+  const observeChannel = channel => {
+    if (channel === 'newListener' || channel === 'removeListener') return;
+    const existing = observers.get(channel);
+    if (existing && ipcRenderer.rawListeners(channel).includes(existing)) return;
+    const observer = (event, ...args) => deliver(channel, event, args);
+    observers.set(channel, observer);
+    ownObservers.add(observer);
+    ipcRenderer.prependListener(channel, observer);
+  };
+  const onNewListener = (channel, listener) => { if (!ownObservers.has(listener)) observeChannel(channel) };
+  ipcRenderer.on('newListener', onNewListener);
+  for (const channel of ipcRenderer.eventNames()) observeChannel(channel);
+  // The coverage probe uses the same listener registration path as application channels.
+  ipcRenderer.on('__quickpickTrafficProbe', () => {});
   const invoke = ipcRenderer.invoke;
   ipcRenderer.invoke = async function(...args) {
     try { const result = await Reflect.apply(invoke, this, args); c.record('electron-invoke-reply', result); return result }
     catch(error) { c.record('electron-invoke-error', String(error)); throw error }
   };
-  c.coverage.ipc = true;
+  // Becomes false if the application removes the registration hook (for example removeAllListeners()).
+  Object.defineProperty(c.coverage, 'ipc', { enumerable: true, get: () => ipcRenderer.listeners('newListener').includes(onNewListener) });
   document.addEventListener('__quickpickTrafficBegin', c.begin);
   document.addEventListener('__quickpickTrafficEnd', c.end);
 })();`
